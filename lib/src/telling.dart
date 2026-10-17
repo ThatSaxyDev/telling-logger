@@ -7,7 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/log_event.dart';
 import 'models/device_metadata.dart';
-import 'models/version_check_result.dart';
+import 'package:telling_logger/src/models/version_check_result.dart';
+import 'package:telling_logger/src/version_check.dart';
 import 'models/session.dart';
 import 'device_info_collector.dart';
 import 'rate_limiter.dart';
@@ -137,6 +138,7 @@ class Telling {
     }
 
     final currentVersion = _deviceMetadata?.appVersion;
+    final currentBuild = _deviceMetadata?.appBuildNumber;
     if (currentVersion == null) {
       return VersionCheckResult.noUpdateRequired;
     }
@@ -152,36 +154,27 @@ class Telling {
         return VersionCheckResult.noUpdateRequired;
       }
 
-      final uri =
-          Uri.parse(
-            '$_serverUrl/project/version-check',
-          ).replace(
-            queryParameters: {'platform': platform, 'version': currentVersion},
-          );
-
-      final response = await http.get(
-        uri,
-        headers: {'x-api-key': _apiKey!, 'Content-Type': 'application/json'},
+      final result = await fetchVersionCheck(
+        serverUrl: _serverUrl,
+        platform: platform,
+        version: currentVersion,
+        build: currentBuild,
+        apiKey: _apiKey!,
+        get: (uri, headers) async {
+          final response = await http.get(uri, headers: headers);
+          return response.statusCode == 200
+              ? jsonDecode(response.body) as Map<String, dynamic>
+              : null;
+        },
       );
-
-      if (response.statusCode != 200) {
-        if (_enableDebugLogs) {
-          print(
-            'Failed to check version: ${response.statusCode} - ${response.body}',
-          );
-        }
-        return VersionCheckResult.noUpdateRequired;
-      }
-
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-
-      final requiresUpdate = data['requiresUpdate'] as bool? ?? false;
-      final isRequired = data['isRequired'] as bool? ?? false;
-      final minVersion = data['minVersion'] as String?;
+      final requiresUpdate = result.requiresUpdate;
+      final isRequired = result.isRequired;
+      final minVersion = result.minVersion;
+      final updateTarget = result.snoozeTarget;
 
       // For non-compulsory updates, check if user has snoozed this version
-      if (requiresUpdate && !isRequired && minVersion != null) {
-        final isSnoozed = await _isUpdateSnoozed(minVersion);
+      if (requiresUpdate && !isRequired && updateTarget != null) {
+        final isSnoozed = await _isUpdateSnoozed(result);
         if (isSnoozed) {
           if (_enableDebugLogs) {
             print('Telling: Update snoozed for min version $minVersion');
@@ -196,20 +189,16 @@ class Telling {
               'is_required': false,
               'min_version': minVersion,
               'current_version': currentVersion,
+              'current_build': currentBuild,
+              'min_build': result.minBuild,
+              'target': updateTarget,
+              'decision_source': result.decisionSource,
               'is_snoozed': true,
             },
           );
           return VersionCheckResult.noUpdateRequired;
         }
       }
-
-      final result = VersionCheckResult(
-        requiresUpdate: requiresUpdate,
-        isRequired: isRequired,
-        storeUrl: data['storeUrl'] as String?,
-        message: data['message'] as String?,
-        minVersion: minVersion,
-      );
 
       // Log version check completion
       log(
@@ -221,6 +210,10 @@ class Telling {
           'is_required': result.isRequired,
           'min_version': result.minVersion,
           'current_version': currentVersion,
+          'current_build': currentBuild,
+          'min_build': result.minBuild,
+          'target': updateTarget,
+          'decision_source': result.decisionSource,
           'is_snoozed': false,
         },
       );
@@ -235,6 +228,10 @@ class Telling {
             'is_required': result.isRequired,
             'min_version': result.minVersion,
             'current_version': currentVersion,
+            'current_build': currentBuild,
+            'min_build': result.minBuild,
+            'target': updateTarget,
+            'decision_source': result.decisionSource,
           },
         );
       }
@@ -248,28 +245,15 @@ class Telling {
     }
   }
 
-  /// Check if the user has snoozed updates for a specific min version.
-  Future<bool> _isUpdateSnoozed(String minVersion) async {
+  /// Check snoozes against the exact target, including a triggering build.
+  Future<bool> _isUpdateSnoozed(VersionCheckResult result) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final snoozedUntilStr = prefs.getString(_updateSnoozedUntilKey);
-      final snoozedMinVersion = prefs.getString(_snoozedMinVersionKey);
-
-      if (snoozedUntilStr == null || snoozedMinVersion == null) {
-        return false;
-      }
-
-      // Snooze only applies to the same min version
-      if (snoozedMinVersion != minVersion) {
-        return false;
-      }
-
-      final snoozedUntil = DateTime.tryParse(snoozedUntilStr);
-      if (snoozedUntil == null) {
-        return false;
-      }
-
-      return DateTime.now().isBefore(snoozedUntil);
+      return isUpdateSnoozed(
+        result: result,
+        storedTarget: prefs.getString(_snoozedMinVersionKey),
+        storedUntil: prefs.getString(_updateSnoozedUntilKey),
+      );
     } catch (e) {
       if (_enableDebugLogs) {
         print('Telling: Error checking snooze state: $e');
@@ -281,22 +265,23 @@ class Telling {
   /// Snooze the update prompt for the specified number of days.
   ///
   /// Call this when the user taps "Later" or "Skip" on a non-compulsory update.
-  /// The snooze is tied to the specific [minVersion], so if you update the
-  /// minimum version on the dashboard, users will see the prompt again.
+  /// Pass [target] from VersionCheckResult.snoozeTarget to scope the snooze
+  /// to both version and build. [minVersion] remains supported for older clients.
   ///
   /// Example:
   /// ```dart
-  /// final result = await Telling.instance.checkVersion(snoozeDays: 2);
+  /// final result = await Telling.instance.checkVersion();
   /// if (result.requiresUpdate && !result.isRequired) {
   ///   final skipped = await showSkippableUpdateDialog();
   ///   if (skipped && result.minVersion != null) {
-  ///     await Telling.instance.snoozeUpdate(days: 2, minVersion: result.minVersion!);
+  ///     await Telling.instance.snoozeUpdate(days: 2, minVersion: result.minVersion!, target: result.snoozeTarget);
   ///   }
   /// }
   /// ```
   Future<void> snoozeUpdate({
     required int days,
     required String minVersion,
+    String? target,
   }) async {
     // 0 or negative days = no snooze, prompt every time
     if (days <= 0) {
@@ -317,7 +302,7 @@ class Telling {
       _updateSnoozedUntilKey,
       snoozedUntil.toIso8601String(),
     );
-    await prefs.setString(_snoozedMinVersionKey, minVersion);
+    await prefs.setString(_snoozedMinVersionKey, target ?? minVersion);
 
     // Log the snooze event
     log(
@@ -328,6 +313,8 @@ class Telling {
         'snooze_days': clampedDays,
         'min_version': minVersion,
         'current_version': _deviceMetadata?.appVersion,
+        'current_build': _deviceMetadata?.appBuildNumber,
+        'target': target ?? minVersion,
       },
     );
 
@@ -348,11 +335,11 @@ class Telling {
   /// Example:
   /// ```dart
   /// if (shouldUpdate == true) {
-  ///   await Telling.instance.acceptUpdate(minVersion: result.minVersion);
+  ///   await Telling.instance.acceptUpdate(minVersion: result.minVersion, target: result.snoozeTarget);
   ///   launchUrl(Uri.parse(result.storeUrl!));
   /// }
   /// ```
-  Future<void> acceptUpdate({String? minVersion}) async {
+  Future<void> acceptUpdate({String? minVersion, String? target}) async {
     log(
       'update_accepted',
       level: LogLevel.info,
@@ -360,6 +347,8 @@ class Telling {
       metadata: {
         'min_version': minVersion,
         'current_version': _deviceMetadata?.appVersion,
+        'current_build': _deviceMetadata?.appBuildNumber,
+        'target': target ?? minVersion,
       },
     );
 

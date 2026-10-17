@@ -533,6 +533,22 @@ void main() async {
 
 Manage your app's version and configuration remotely from the Telling Dashboard.
 
+#### Minimum build numbers
+
+In each project's version configuration, set optional **Minimum iOS Build** and
+**Minimum Android Build** alongside the version minimums. With `telling_logger`
+1.5.0+ (or DartNative `telling_kit` 1.0.1+), the installed build is sent automatically.
+An update is needed below **either** minimum: version `1.0.4`, build `23` is below
+minimum build `24`, even when its version meets the minimum. Builds must increase
+across releases for each platform; a newer version with a lower build still
+triggers an update. Use positive whole numbers. Clear a minimum build to disable
+that check. Dotted/non-numeric installed builds skip only the build check.
+
+Older SDKs that do not send a build continue receiving version-only decisions.
+`VersionCheckResult` adds `minBuild`, `target`, `decisionSource`, and `snoozeTarget`.
+Pass `snoozeTarget` when snoozing so a build-only increase prompts again; existing
+version-only snooze calls still compile but do not suppress a build target.
+
 #### Check for Updates
 
 ```dart
@@ -562,6 +578,7 @@ if (result.requiresUpdate && !result.isRequired) {
     await Telling.instance.snoozeUpdate(
       days: 3, // 0 = no snooze, 1-3 = days to suppress
       minVersion: result.minVersion!,
+      target: result.snoozeTarget,
     );
   }
 }
@@ -570,7 +587,7 @@ if (result.requiresUpdate && !result.isRequired) {
 **Snooze Behavior:**
 - **0 days**: No snooze, prompt every app launch
 - **1-3 days**: Suppress prompt until snooze expires
-- **Version change**: Snooze resets when you bump the minimum version
+- **Target change**: Snooze resets when the returned version/build target changes
 
 #### Track Update Acceptance
 
@@ -578,7 +595,10 @@ When the user accepts an update, call `acceptUpdate()` before opening the store 
 
 ```dart
 if (shouldUpdate == true) {
-  await Telling.instance.acceptUpdate(minVersion: result.minVersion);
+  await Telling.instance.acceptUpdate(
+    minVersion: result.minVersion,
+    target: result.snoozeTarget,
+  );
   launchUrl(Uri.parse(result.storeUrl!));
 }
 ```
@@ -589,10 +609,10 @@ The SDK automatically tracks update-related events internally:
 
 | Event | When Logged | Properties |
 |-------|-------------|------------|
-| `update_check_completed` | Every `checkVersion()` call | `requires_update`, `is_required`, `min_version`, `current_version`, `is_snoozed` |
-| `update_prompted` | When update is required (not snoozed) | `is_required`, `min_version`, `current_version` |
-| `update_snoozed` | When `snoozeUpdate()` is called | `snooze_days`, `min_version`, `current_version` |
-| `update_accepted` | When `acceptUpdate()` is called | `min_version`, `current_version` |
+| `update_check_completed` | Every `checkVersion()` call | `requires_update`, `is_required`, `min_version`, `current_version`, `current_build`, `min_build`, `target`, `decision_source`, `is_snoozed` |
+| `update_prompted` | When update is required (not snoozed) | `is_required`, `min_version`, `current_version`, `current_build`, `min_build`, `target`, `decision_source` |
+| `update_snoozed` | When `snoozeUpdate()` is called | `snooze_days`, `min_version`, `current_version`, `current_build`, `target` |
+| `update_accepted` | When `acceptUpdate()` is called | `min_version`, `current_version`, `current_build`, `target` |
 
 This gives you a complete funnel: **check → prompt → (snooze OR accept)** without any manual event logging.
 
