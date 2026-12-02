@@ -22,7 +22,7 @@ class Telling {
   static Telling get instance => _instance;
 
   String? _apiKey;
-  static const String _serverUrl = 'https://telling-api.kiishi.space/api/v1';
+  static const String _serverUrl = 'https://telling-api.kiishi.live/api/v1';
   bool _initialized = false;
   DeviceMetadata? _deviceMetadata;
   static const String _storageKey = 'telling_logs_buffer';

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.5.1 - 2026-12-02
+
+### Changed
+
+- **Backend Reliability**: Improved service reliability and connection stability.
+  No API changes required.
+
 ## 1.5.0 - 2026-10-17
 
 - Send installed build numbers on project version checks, supporting independent

@@ -263,6 +263,10 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         await Telling.instance.init('test_api_key');
 
+        // Wait for a fresh rate-limit window; the SDK singleton is shared
+        // across tests and may have exhausted the per-second limit.
+        await Future.delayed(const Duration(milliseconds: 1100));
+
         // Log some events (they'll be buffered)
         Telling.instance.log('Offline log 1');
         Telling.instance.log('Offline log 2');
